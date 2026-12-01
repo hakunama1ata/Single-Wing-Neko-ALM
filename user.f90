@@ -21,23 +21,26 @@ module user
   
   !Wing parameters : Rectangular tapered wing with linear twist
   integer, parameter :: nspan       = 24
-  real(rp), parameter :: xwing      = 5.0_rp
+  real(rp), parameter :: ywing      = 4.0_rp
   real(rp), parameter :: zwing      = 0.0_rp
   real(rp), parameter :: span       = 4.0_rp
   real(rp), parameter :: chord_root = 1.0_rp
   real(rp), parameter :: chord_tip  = 0.7_rp
   real(rp), parameter :: twist_root = 4.0_rp
   real(rp), parameter :: twist_tip  = 0.0_rp
-  real(rp), parameter :: dy        = span/real(nspan,rp)
-  
-  real(rp), parameter :: u_init = 10.0_rp
-  real(rp), parameter :: v_init = 0.0_rp
+  real(rp), parameter :: dx        = span/real(nspan,rp)
+  real(rp), parameter :: u_init = 0.0_rp
+  real(rp), parameter :: v_init = 10.0_rp
   real(rp), parameter :: w_init = 0.0_rp
+
   real(rp), save :: actuator_position(3,nspan)
+  integer, save :: npolar = 0
+  real(rp), allocatable, save :: polar_alpha(:), polar_cl(:), polar_cd(:)
+
 contains
   subroutine user_setup(user)
     type(user_t), intent(inout) :: user
-    user%setup              => wing_startup
+    user%startup              => wing_startup
     user%initial_conditions => initial_conditions
     user%source_term       => wing_source
   end subroutine user_setup
@@ -45,12 +48,13 @@ contains
   subroutine wing_startup(params)
     type(json_file), intent(inout) :: params
     integer :: i
-
+    
+    !Check and abort if the backend is GPU since ALM is not implemented for GPU maybe later ! to be clarified -------!
     if (NEKO_BCKND_DEVICE == 1) call neko_error('Wing startup not implemented for GPU backend')
 
     do i = 1, nspan
-      actuator_position(1,i)  = xwing
-      actuator_position(2,i)  = -span/2.0_rp + dy*real(i-1,rp)
+      actuator_position(1,i)  = -span/2.0_rp + (real(i,rp)-0.5_rp)*dx
+      actuator_position(2,i)  = ywing
       actuator_position(3,i)  = zwing
     end do
 
@@ -87,7 +91,7 @@ contains
     end if
 
     do i = 1, npolar -1 
-      if _alpha_deg >= polar_alpha(i) .and. alpha_deg <= polar_alpha(i+1) then
+      if ((alpha_deg >= polar_alpha(i))) .and. ((alpha_deg <= polar_alpha(i+1))) then
         j = (alpha_deg - polar_alpha(i)) / (polar_alpha(i+1) - polar_alpha(i))
         cl_val = polar_cl(i) + j * (polar_cl(i+1) - polar_cl(i))
         cd_val = polar_cd(i) + j * (polar_cd(i+1) - polar_cd(i))
@@ -119,9 +123,9 @@ contains
 
     if (scheme_name /= 'fluid') return
 
-    u   => fields%get_field('u')
-    v   => fields%get_field('v')
-    w   => fields%get_field('w')
+    u   => fields%get('u')
+    v   => fields%get('v')
+    w   => fields%get('w')
 
     call register_alm_fields(u%dof)
     
@@ -130,5 +134,21 @@ contains
     call field_cfill(w, w_init)
 
   end subroutine initial_conditions
+
+  subroutine wing_source(scheme_name, rhs, time)
+    character(len=*), intent(in) :: scheme_name
+    type(field_list_t), intent(inout) :: rhs
+    type(time_state_t), intent(in) :: time
+
+    !Practically speaking a stationary wing is being simuated and one of the force component is assumed to be zero. to be clarified!!
+    type(field_t), pointer :: u_fld, v_fld, w_fld
+    type(field_t), pointer :: fx, fy, fz
+    type(field_t), pointer :: alm_fx, alm_fy, alm_fz, alm_force
+
+  end subroutine wing_source
+
+  
+end module user
+
     
 
