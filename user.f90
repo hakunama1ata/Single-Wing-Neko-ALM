@@ -20,22 +20,24 @@ module user
   public :: user_setup
   
   !Wing parameters : Rectangular tapered wing with linear twist
-  integer, parameter :: nspan       = 24
-  real(rp), parameter :: ywing      = 4.0_rp
-  real(rp), parameter :: zwing      = 0.0_rp
-  real(rp), parameter :: span       = 4.0_rp
-  real(rp), parameter :: chord_root = 1.0_rp
-  real(rp), parameter :: chord_tip  = 0.7_rp
-  real(rp), parameter :: twist_root = 4.0_rp
-  real(rp), parameter :: twist_tip  = 0.0_rp
-  real(rp), parameter :: dx        = span/real(nspan,rp)
-  real(rp), parameter :: u_init = 0.0_rp
-  real(rp), parameter :: v_init = 10.0_rp
-  real(rp), parameter :: w_init = 0.0_rp
+  integer, parameter :: nspan
+  real(rp) :: xwing_center
+  real(rp):: ywing
+  real(rp) :: zwing
+  real(rp) :: span
+  real(rp):: chord_root
+  real(rp):: chord_tip
+  real(rp):: twist_root
+  real(rp):: twist_tip
+  real(rp):: dx
 
   real(rp), save :: actuator_position(3,nspan)
   integer, save :: npolar = 0
   real(rp), allocatable, save :: polar_alpha(:), polar_cl(:), polar_cd(:)
+
+  real(rp) :: smearing_parameter_epsilon
+  real(rp) :: rad_cutoff
+
 
 contains
   subroutine user_setup(user)
@@ -51,8 +53,30 @@ contains
     
     !Check and abort if the backend is GPU since ALM is not implemented for GPU maybe later ! to be clarified -------!
     if (NEKO_BCKND_DEVICE == 1) call neko_error('Wing startup not implemented for GPU backend')
+    !add json_get calls to read in the wing parameters from the input file and remove the pre declared variable values---!
+    call json_get(params, 'case.alm.nspan', nspan)
+    call json_get(params, 'case.alm.xwing_center', xwing_center)
+    call json_get(params, 'case.alm.ywing', ywing)
+    call json_get(params, 'case.alm.zwing', zwing)
+    call json_get(params, 'case.alm.span', span)
+    call json_get(params, 'case.alm.chord_root', chord_root)
+    call json_get(params, 'case.alm.chord_tip', chord_tip)
+    call json_get(params, 'case.alm.twist_root', twist_root)
+    call json_get(params, 'case.alm.twist_tip', twist_tip)
+    call json_get(params, 'case.alm.smearing_parameter_epsilon', smearing_parameter_epsilon)
+    call json_get(params, 'case.alm.rad_cutoff', rad_cutoff)
+    !Add if loops to call error in case of missing parameters or invalid inputs
+    dx = span/real(nspan,rp)
+    sqr_epsilon = smearing_parameter_epsilon**2
+    rad_cutoff = 3.0_rp*smearing_parameter_epsilon
+    sqr_rad_cutoff = rad_cutoff**2
+    pi_const = (pi**1.5_rp) * smearing_parameter_epsilon**3
+
+    !allocate arrays whose size depend on nspan
 
     do i = 1, nspan
+      !put each actuator point at the centre of its spanwise segment.
+      !currently actuatpt line therefore runs along x
       actuator_position(1,i)  = -span/2.0_rp + (real(i,rp)-0.5_rp)*dx
       actuator_position(2,i)  = ywing
       actuator_position(3,i)  = zwing
@@ -69,6 +93,7 @@ contains
     allocate(polar_cd(npolar))
 
     !Placeholder polar data to be ideally switched with a file read in the future
+    !Add mpi_bcast to broadcast polar data to all ranks if the polar data is read in by rank 0
     polar_alpha = [ -10.0_rp, -5.0_rp, 0.0_rp, 5.0_rp, 10.0_rp, 15.0_rp, 20.0_rp ]
     polar_cl    = [ -0.5_rp, 0.0_rp, 0.5_rp, 1.0_rp, 1.2_rp, 1.1_rp, 0.8_rp ]
     polar_cd    = [ 0.05_rp, 0.02_rp, 0.01_rp, 0.02_rp, 0.04_rp, 0.08_rp, 0.15_rp ]
@@ -107,31 +132,47 @@ contains
     type(dofmap_t), intent(in) :: dm
     integer :: a, b
 
+    if (fields_ready) return
     !register ALM fields to store aerodynamic forces on neko mesh
+
+    call neko_registry%add_field(dm, 'alm_fy')
+    call neko_registry%add_field(dm, 'alm_fz')
+    call neko_registry%add_field(dm, 'alm_force')
+
+    call field_rzero(neko_registry%get_field(dm, 'alm_fy'))
+    call field_rzero(neko_registry%get_field(dm, 'alm_fz'))
+    call field_rzero(neko_registry%get_field(dm, 'alm_force'))
+
+    b = size(dm%x,4)
+
+    if (.not. allocated(elem_box)) then 
+      allocate(elem_box(6,b))
+    end if
+    
+    do a = 1, b
+      elem_box(1,a) = minval(dm%x(:,:,:,a))
+      elem_box(2,a) = maxval(dm%x(:,:,:,a))
+      elem_box(3,a) = minval(dm%y(:,:,:,a))
+      elem_box(4,a) = maxval(dm%y(:,:,:,a))
+      elem_box(5,a) = minval(dm%z(:,:,:,a))
+      elem_box(6,a) = maxval(dm%z(:,:,:,a))
+    end do
+
+    fields_ready = .true.
 
   end subroutine register_alm_fields
 
-  subroutine init_kernel_mass
-  !Initialise the normalisation of gaussian kernel for ALM force spreading
-  !Ensure that the total force is consistent with orginal force
+  subroutine init_kernel_mass(dm)
+    type(dofmap_t), intent(in) :: dm
+
+    !initialise kernel mass for ALM force spreading
   end subroutine init_kernel_mass
 
   subroutine initial_conditions(scheme_name, fields)
-    character(len=*), intent(in) :: scheme_name
-    type(field_list_t), intent(inout) :: fields
-    type(field_t), pointer :: u, v, w
+    type(time_state_t), intent(in) :: time
 
-    if (scheme_name /= 'fluid') return
-
-    u   => fields%get('u')
-    v   => fields%get('v')
-    w   => fields%get('w')
-
-    call register_alm_fields(u%dof)
-    
-    call field_cfill(u, u_init)
-    call field_cfill(v, v_init)
-    call field_cfill(w, w_init)
+    call register_alm_fields(neko_user_access%case%fluid%dm)
+    call register_alm_fields(neko_user_access%case%fluid%dm)
 
   end subroutine initial_conditions
 
@@ -147,7 +188,7 @@ contains
 
   end subroutine wing_source
 
-  
+  !maybe a logical function to check if the GLL nodes is within the ALM domain using a cutoff radius (rad_cutoff) 
 end module user
 
     
