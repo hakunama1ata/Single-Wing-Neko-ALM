@@ -135,10 +135,12 @@ contains
     if (fields_ready) return
     !register ALM fields to store aerodynamic forces on neko mesh
 
+    call neko_registry%add_field(dm, 'alm_fx')
     call neko_registry%add_field(dm, 'alm_fy')
     call neko_registry%add_field(dm, 'alm_fz')
     call neko_registry%add_field(dm, 'alm_force')
 
+    call field_rzero(neko_registry%get_field(dm, 'alm_fx'))
     call field_rzero(neko_registry%get_field(dm, 'alm_fy'))
     call field_rzero(neko_registry%get_field(dm, 'alm_fz'))
     call field_rzero(neko_registry%get_field(dm, 'alm_force'))
@@ -181,10 +183,11 @@ contains
     type(field_list_t), intent(inout) :: rhs
     type(time_state_t), intent(in) :: time
 
-    !Practically speaking a stationary wing is being simuated and one of the force component is assumed to be zero. to be clarified!!
     type(field_t), pointer :: u_fld, v_fld, w_fld
     type(field_t), pointer :: fx, fy, fz
     type(field_t), pointer :: alm_fx, alm_fy, alm_fz, alm_force
+    !add functions to compute local velocity, AoA, interpolate polar and calculate aerodynamic forces
+    !add functions to spread forces back to the mesh using gaussian kernel
 
   end subroutine wing_source
 
