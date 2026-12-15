@@ -130,51 +130,182 @@ contains
 
   subroutine register_alm_fields(dm)
     type(dofmap_t), intent(in) :: dm
-    integer :: a, b
 
     if (fields_ready) return
     !register ALM fields to store aerodynamic forces on neko mesh
 
-    call neko_registry%add_field(dm, 'alm_fx')
     call neko_registry%add_field(dm, 'alm_fy')
     call neko_registry%add_field(dm, 'alm_fz')
     call neko_registry%add_field(dm, 'alm_force')
 
-    call field_rzero(neko_registry%get_field(dm, 'alm_fx'))
     call field_rzero(neko_registry%get_field(dm, 'alm_fy'))
     call field_rzero(neko_registry%get_field(dm, 'alm_fz'))
     call field_rzero(neko_registry%get_field(dm, 'alm_force'))
-
-    b = size(dm%x,4)
-
-    if (.not. allocated(elem_box)) then 
-      allocate(elem_box(6,b))
-    end if
-    
-    do a = 1, b
-      elem_box(1,a) = minval(dm%x(:,:,:,a))
-      elem_box(2,a) = maxval(dm%x(:,:,:,a))
-      elem_box(3,a) = minval(dm%y(:,:,:,a))
-      elem_box(4,a) = maxval(dm%y(:,:,:,a))
-      elem_box(5,a) = minval(dm%z(:,:,:,a))
-      elem_box(6,a) = maxval(dm%z(:,:,:,a))
-    end do
-
     fields_ready = .true.
-
   end subroutine register_alm_fields
 
   subroutine init_kernel_mass(dm)
     type(dofmap_t), intent(in) :: dm
+    real(rp) :: norm(nspan), xyz(3), r2, w
+    integer :: i, j, k, e, ni, nj, nk, ne, m, ierr
 
+    if (mass_ready) return
+
+    fluid_rho = neko_user_access%case%fluid%rho%x(1,1,1,1)
+    if (fluid_rho <= 0.0_rp) call neko_error('Wing ALM: invalid rho')
+
+    ni = size(dm%x, 1)
+    nj = size(dm%x, 2)
+    nk = size(dm%x, 3)
+    ne = size(dm%x, 4)
+
+    allocate (bbox(6,ne))
+    do e = 1, ne
+      bbox(1,e) = minval(dm%x(:,:,:,e))
+      bbox(2,e) = maxval(dm%x(:,:,:,e))
+      bbox(3,e) = minval(dm%y(:,:,:,e))
+      bbox(4,e) = maxval(dm%y(:,:,:,e))
+      bbox(5,e) = minval(dm%z(:,:,:,e))
+      bbox(6,e) = maxval(dm%z(:,:,:,e))
+    end do
     !initialise kernel mass for ALM force spreading
+    associate(xm => dm%x, ym => dm%y, zm => dm%z, &
+              B_arr => neko_user_access%case%fluid%c_Xh%B)
+      
+      node_count = 0
+      h_max = 0.0_rp
+
+      do m = 1, span
+        do e = 1, ne
+          if (.not. is_within_alm_domain(act_pos(:,m), r_cut, bbox(:,e))) cycle
+
+          if (ni > 1) then
+            h_elem = maxval(abs(xm(2:ni,:,:,e) - xm(1:ni-1,:,:,e)))
+            h_max = max(h_max, h_elem)
+          end if
+          if (nj > 1) then
+            h_elem = maxval(abs(ym(:,2:nj,;,e) - ym(:,1:nj-1,:,e)))
+            h_max = max(h_max, h_elem)
+          end if
+          if (nk > 1) then
+            h_elem = maxval(abs(zm(:,:,2:nk,e) - zm(:,:,1:nk-1,e)))
+            h_max = max(h_max, h_elem)
+          end if
+
+          do k = 1, nk
+            do j = 1, nj
+              do i = 1, ni
+                dx_p = xm(i,j,k,e) - act_pos(1,m)
+                dy_p = ym(i,j,k,e) - act_pos(2,m)
+                dz_p = zm(i,j,k,e) - act_pos(3,m)
+                r2 = dx_p*dx_p + dy_p*dy_p + dz_p*dz_p
+                if (r2 < cutff2) node_count(m) = node_count(m)+1
+              end do
+            end do
+          end do           
+        end do
+      end do
+
+      allocate(strip_ptr(span+1))
+      strip_ptr(1) = 1
+      do m = 1, span
+        strip_ptr(m+1) = strip_ptr(m) + node_count(m)
+      end do
+      nnz = strip_ptr(span+1) - 1
+
+      allocate(node_idx(4, max(1, nnz)))
+      allocate(w_sample(max(1,nnz)))
+      allocate(w_spread(max(1,nnz)))
+
+      raw_mass = 0.0_rp
+      do m = 1, nspan
+        idx = strip_ptr(m)
+        do e = 1, ne
+          if (.not. is_within_alm_domain(act_pos(:,m), r_cut, bbox(:,e))) cycle
+
+          do k = 1, nk
+            do j = 1, nj
+              do i = 1, ni
+                dx_p = xm(i,j,k,e) - act_pos(1,m)
+                dy_p = ym(i,j,k,e) - act_pos(2,m)
+                dz_p = zm(i,j,k,e) - act_pos(3,m)
+                r2 = dx_p*dx_p + dy_p*dy_p + dz_p*dz_p
+                if (r2 >= cutoff2) cycle
+
+                g = exp(-r2/eps2)
+                node_idx(:, idx) = [i, j, k, e]
+                w_sample(idx) = g * B_arr(i,j,k,e)
+                w_spread(idx) = g
+                raw_mass(m) = raw_mass(m) + w_sample(idx)
+                idx = idx + 1
+              end do 
+            end do
+          end do          
+        end do
+      end do
+    end associate
+    deallocate(bbox)
+
+    call mpi_allreduce(mpi_in_place, raw_mass, span, &
+                       mpi_real_precision, mpi_sum, neko_comm, ierr)
+    if (ierr /=0) call neko_error('Wing ALM: MPI kernel reduce failed')
+
+    call mpi_allreduce(mpi_in_place, h_max, 1, &
+                       mpi_real_precision, mpi_max, neko_comm, ierr)
+    if (ierr /=0) call neko_error('WING ALM: MPI h_max reduce failed')
+
+    do m = 1, span
+      if (raw_mass(m) <= tiny(1.0_rp)) then
+        call neko_error('Wing ALM: strip outside mesh or eps too small')
+      end if
+
+      do idx = strip_ptr(m), strip_ptr(m+1) - 1
+        w_spread(idx) = w_spread(idx) / (fluid_rho * raw_mass(m))
+      end do
+
+      norm(m) = raw_mass(m) / pi15_e3
+      if (pe_rank ==0 .and. (norm(m) < 0.90_rp .or. norm(m) > 1.10_rp)) then
+        write(*,'(A,IO,A,F7.4)') 'Wing Warning: strip ', m, 'kernel norm=',
+      end if
+    end do
+
+    mass_ready = .true.
+
+    call mpi_allreduce(nnz, nnz_tot, 1, mpi_-integer, mpi_sum, neko_comm, ierr)
+    if (ierr /= 0) call neko_error('Wing ALM: MPI nnz reduce failed')
+
+    if (pe_rank == 0) then
+      write(*,'(A,F6.4,A,F6.4,A,F6.4,A,F6.4)') &
+        'Wing Kernel rho=', fluid_rho, &
+        ' norm min=', minval(norm), &
+        ' norm max=', maxval(norm), &
+        ' h_gll_max=', h_max
+      write(*,'(A,I0,A,F8.1)') 'Wing Kernel: stored nodes(all ranks)=', nnz_tot, &
+        ' per strip=', real(nnz_tot, rp)/ real(span, rp)
+      if (eps<2.0_rp*h_max) then
+        write(*,'(A,F6.4,A,F6.4)') &
+          'Wing Warning: eps=', eps, ' < 2*h_gll_max=', 2.0_rp*h_max
+      end if
+    end if 
+  
   end subroutine init_kernel_mass
 
   subroutine initial_conditions(scheme_name, fields)
-    type(time_state_t), intent(in) :: time
+    character(len=*), intent(in) :: scheme_name
+    type(field_list_t), intent(inout) :: fields
+    type(field_t), pointer :: u, v, w
 
-    call register_alm_fields(neko_user_access%case%fluid%dm)
-    call register_alm_fields(neko_user_access%case%fluid%dm)
+    if (scheme_name /= 'fluid') return
+    
+    u => fields%get('u')
+    v => fields%get('v')
+    w => fields%get('w')
+
+    call register_alm_fields(u%dof)
+
+    call field_cfill(u, u_inf)
+    call field_cfill(v, v_inf)
+    call field_cfill(w, w_inf)
 
   end subroutine initial_conditions
 
@@ -183,16 +314,23 @@ contains
     type(field_list_t), intent(inout) :: rhs
     type(time_state_t), intent(in) :: time
 
+    !Practically speaking a stationary wing is being simuated and one of the force component is assumed to be zero. to be clarified!!
     type(field_t), pointer :: u_fld, v_fld, w_fld
     type(field_t), pointer :: fx, fy, fz
     type(field_t), pointer :: alm_fx, alm_fy, alm_fz, alm_force
-    !add functions to compute local velocity, AoA, interpolate polar and calculate aerodynamic forces
-    !add functions to spread forces back to the mesh using gaussian kernel
 
   end subroutine wing_source
 
   !maybe a logical function to check if the GLL nodes is within the ALM domain using a cutoff radius (rad_cutoff) 
+  pure logical function is_within_alm_domain(center, radius, bbox)
+    real(rp), intent(in) :: center(3), radius, bbox(6)
+    
+    is_within_alm_domain = .not. ( &
+      center(1)+radius < bbox(1) .or. center(1)-radius > bbox(2) .or. &
+      center(2)+radius < bbox(3) .or. center(2)-radius > bbox(4) .or. &
+      center(3)+radius < bbox(5) .or. center(3)-radius > bbox(6) )
+  end function is_within_alm_domain
 end module user
-
+ 
     
 
