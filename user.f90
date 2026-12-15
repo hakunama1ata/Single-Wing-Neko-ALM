@@ -64,7 +64,6 @@ contains
     call json_get(params, 'case.alm.twist_root', twist_root)
     call json_get(params, 'case.alm.twist_tip', twist_tip)
     call json_get(params, 'case.alm.smearing_parameter_epsilon', smearing_parameter_epsilon)
-    call json_get(params, 'case.alm.rad_cutoff', rad_cutoff)
     !Add if loops to call error in case of missing parameters or invalid inputs
     dx = span/real(nspan,rp)
     sqr_epsilon = smearing_parameter_epsilon**2
@@ -77,7 +76,7 @@ contains
     do i = 1, nspan
       !put each actuator point at the centre of its spanwise segment.
       !currently actuatpt line therefore runs along x
-      actuator_position(1,i)  = -span/2.0_rp + (real(i,rp)-0.5_rp)*dx
+      actuator_position(1,i)  = -span/2.0_rp + (real(i,rp)-0.5_rp)*dx + xwing_center
       actuator_position(2,i)  = ywing
       actuator_position(3,i)  = zwing
     end do
@@ -133,11 +132,12 @@ contains
 
     if (fields_ready) return
     !register ALM fields to store aerodynamic forces on neko mesh
-
-    call neko_registry%add_field(dm, 'alm_fy')
-    call neko_registry%add_field(dm, 'alm_fz')
+    call neko_registry%add_field(dm, 'alm_fx', ignore existing = .true.)
+    call neko_registry%add_field(dm, 'alm_fy', ignore existing = .true.)
+    call neko_registry%add_field(dm, 'alm_fz', ignore existing = .true.)
     call neko_registry%add_field(dm, 'alm_force')
 
+    call field_rzero(neko_registry%get_field(dm, 'alm_fx'))
     call field_rzero(neko_registry%get_field(dm, 'alm_fy'))
     call field_rzero(neko_registry%get_field(dm, 'alm_fz'))
     call field_rzero(neko_registry%get_field(dm, 'alm_force'))
@@ -177,7 +177,7 @@ contains
 
       do m = 1, span
         do e = 1, ne
-          if (.not. is_within_alm_domain(act_pos(:,m), r_cut, bbox(:,e))) cycle
+          if (.not. is_within_alm_domain(actuator_position(:,m), rad_cutoff, bbox(:,e))) cycle
 
           if (ni > 1) then
             h_elem = maxval(abs(xm(2:ni,:,:,e) - xm(1:ni-1,:,:,e)))
@@ -195,11 +195,11 @@ contains
           do k = 1, nk
             do j = 1, nj
               do i = 1, ni
-                dx_p = xm(i,j,k,e) - act_pos(1,m)
-                dy_p = ym(i,j,k,e) - act_pos(2,m)
-                dz_p = zm(i,j,k,e) - act_pos(3,m)
+                dx_p = xm(i,j,k,e) - actuator_position(1,m)
+                dy_p = ym(i,j,k,e) - actuator_position(2,m)
+                dz_p = zm(i,j,k,e) - actuator_position(3,m)
                 r2 = dx_p*dx_p + dy_p*dy_p + dz_p*dz_p
-                if (r2 < cutff2) node_count(m) = node_count(m)+1
+                if (r2 < sqr_rad_cutoff) node_count(m) = node_count(m)+1
               end do
             end do
           end do           
@@ -218,19 +218,19 @@ contains
       allocate(w_spread(max(1,nnz)))
 
       raw_mass = 0.0_rp
-      do m = 1, nspan
+      do m = 1, span
         idx = strip_ptr(m)
         do e = 1, ne
-          if (.not. is_within_alm_domain(act_pos(:,m), r_cut, bbox(:,e))) cycle
+          if (.not. is_within_alm_domain(actuator_position(:,m), rad_cutoff, bbox(:,e))) cycle
 
           do k = 1, nk
             do j = 1, nj
               do i = 1, ni
-                dx_p = xm(i,j,k,e) - act_pos(1,m)
-                dy_p = ym(i,j,k,e) - act_pos(2,m)
-                dz_p = zm(i,j,k,e) - act_pos(3,m)
+                dx_p = xm(i,j,k,e) - actuator_position(1,m)
+                dy_p = ym(i,j,k,e) - actuator_position(2,m)
+                dz_p = zm(i,j,k,e) - actuator_position(3,m)
                 r2 = dx_p*dx_p + dy_p*dy_p + dz_p*dz_p
-                if (r2 >= cutoff2) cycle
+                if (r2 >= sqr_rad_cutoff) cycle
 
                 g = exp(-r2/eps2)
                 node_idx(:, idx) = [i, j, k, e]
