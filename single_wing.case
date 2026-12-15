@@ -1,0 +1,75 @@
+{
+  "version": 1.0,
+  "case": {
+    "mesh_file": "box.nmsh",
+
+    "time": {
+      "start_time": 0.0,
+      "end_time": 4.0,
+      "timestep": 1.0e-3
+    },
+
+    "numerics": {
+      "time_order": 3,
+      "polynomial_order": 5,
+      "dealias": true
+    },
+
+    "fluid": {
+      "scheme": "pnpn",
+      "rho": 1.225,
+      "mu": 0.02,
+
+      "initial_condition": {
+        "type": "uniform",
+        "value": [11.4, 0.0, 0.0]
+      },
+
+      "boundary_conditions": [
+        { "type": "velocity_value", "value": [11.4, 0.0, 0.0], "zone_indices": [1] },
+        { "type": "outflow",        "zone_indices": [2] },
+        { "type": "symmetry",       "zone_indices": [3, 4, 5, 6] }
+      ],
+
+      "velocity_solver": {
+        "type": "cg",
+        "preconditioner": { "type": "jacobi" },
+        "absolute_tolerance": 1.0e-7
+      },
+      "pressure_solver": {
+        "type": "gmres",
+        "preconditioner": { "type": "hsmg" },
+        "absolute_tolerance": 1.0e-5,
+        "projection_space_size": 8
+      },
+
+      "source_terms": [
+        { "type": "user" }
+      ],
+
+      "output_control": "simulationtime",
+      "output_value": 0.2
+    },
+
+    "alm": {
+      "nspan": 32,
+      "span": 4.0,
+      "chord_root": 1.0,
+      "chord_tip": 0.7,
+      "twist_root": 4.0,
+      "twist_tip": 0.0,
+      "eps": 0.75,
+      "r_cut_factor": 3.0,
+      "log_interval": 50,
+      "polar_file": "nrel5mw_airfoils.dat",
+
+      "center":    [4.0, 0.0, 0.0],
+      "span_dir":  [0.0, 1.0, 0.0],
+      "chord_dir": [1.0, 0.0, 0.0],
+      "lift_dir":  [0.0, 0.0, 1.0],
+
+      "symmetric_taper": true,
+      "ramp_time": 0.5
+    }
+  }
+}
